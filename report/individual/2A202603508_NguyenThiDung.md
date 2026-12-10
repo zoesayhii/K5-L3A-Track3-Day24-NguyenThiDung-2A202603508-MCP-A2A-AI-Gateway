@@ -4,7 +4,7 @@ Fork: https://github.com/zoesayhii/K5-L3A-Track3-Day24-NguyenThiDung-2A202603508
 
 ## 0. Dự đoán (viết và commit TRƯỚC khi chạy thí nghiệm)
 
-Commit dự đoán: <điền mã commit>
+Commit dự đoán: `823d5be` (17:03 ngày 10/12/2026, UTC+7 = 10:03Z), trước lần chạy `fault=0` đầu tiên lúc 10:17:02Z trong `results/runs.csv`.
 
 Cơ sở: lần chạy `dev` (fault 0) có `requests = 398` (khoảng 4 lời gọi tool mỗi case).
 `ResilientGateway` thử tối đa 3 lần, mỗi lần lỗi độc lập với xác suất `F`. Kỳ vọng số retry trên
@@ -23,7 +23,20 @@ thật tới server mà agent không thấy.
 
 Sau khi chạy: dự đoán nào sai, sai vì cơ chế gì?
 
-<điền đối chiếu>
+- `fault=0`: đúng hoàn toàn (0 retry, 0 fallback, `server_calls = requests = 398`).
+- `fault=0.05`: đo được 19 retry so với dự đoán khoảng 21, và 0 fallback như dự đoán. Sai lệch 2
+  retry nằm trong dao động ngẫu nhiên: số lần lỗi theo phân phối nhị thức với 398 lời gọi và
+  p ≈ 0,05 có độ lệch chuẩn khoảng √(398 × 0,05 × 0,95) ≈ 4,3.
+- `fault=0.2`: đo được 102 retry so với dự đoán khoảng 95 (lệch 7, trong khoảng một độ lệch
+  chuẩn ≈ 9) và 4 lời gọi hỏng hẳn so với dự đoán khoảng 3. **Sai ở `fallback_cases`**: đo được
+  2, dự đoán 0–1. Cơ chế vẫn đúng như dự đoán (chỉ `get_order` hỏng mới thành fallback của CLI),
+  nhưng tôi đánh giá thấp phương sai: với kỳ vọng 0,8 lời gọi `get_order` hỏng, xác suất có
+  ≥ 2 lời gọi hỏng vẫn khoảng 19 % (Poisson), và lần chạy này rơi vào trường hợp đó (`L3A_MOCK_028`,
+  `L3A_MOCK_075`). 2 lời gọi hỏng còn lại (`get_shipment` của 065, `get_order_items` của 090) đi qua
+  `try_call` nên không tính vào `fallback_cases`, đúng như dự đoán.
+- Dự đoán `server_calls = requests + retries` đúng ở cả 3 điều kiện (398 + 0, 398 + 19, 394 + 102).
+  Điều tôi **không** dự đoán: ở `fault=0.2`, `requests` giảm từ 398 xuống 394, vì case bị fallback
+  hoặc hạ cấp dừng sớm và không gọi các tool phía sau.
 
 ## 1. Thí nghiệm độ bền
 
@@ -32,15 +45,36 @@ Số lấy từ `results/runs.csv` (cột `note`, `requests`, `server_calls`, `r
 
 | `note` | `workflow_sha` | `requests` | `server_calls` | `retries` | `failures` | `fallback_cases` |
 |---|---|---|---|---|---|---|
-| `fault=0` | <điền> | <điền> | <điền> | <điền> | <điền> | <điền> |
-| `fault=0.05` | <điền> | <điền> | <điền> | <điền> | <điền> | <điền> |
-| `fault=0.2` | <điền> | <điền> | <điền> | <điền> | <điền> | <điền> |
+| `fault=0` | `7d5bf170307e` | 398 | 398 | 0 | 0 | 0 |
+| `fault=0.05` | `7d5bf170307e` | 398 | 417 | 19 | 0 | 0 |
+| `fault=0.2` | `7d5bf170307e` | 394 | 496 | 102 | 4 (transient) | 2 |
+| `final` (fault 0, lần chạy được chấm) | `7d5bf170307e` | 398 | 398 | 0 | 0 | 0 |
+
+Cả 3 điều kiện và lần final chạy cùng một `workflow.py` (`workflow_sha` giống nhau).
 
 Giải thích bằng số (nêu metric và điều kiện cho mọi so sánh):
 
-- Retry che được lỗi tới mức `fault` nào? <điền>
-- Vì sao `server_calls` lớn hơn `requests` khi có lỗi, và lớn hơn bao nhiêu? <điền>
-- Case nào bị fallback ở `fault=0.2`, và điều đó ảnh hưởng gì tới kết luận của case? <điền>
+- Retry che được lỗi tới mức `fault` nào? Ở `fault=0.05`, retry che **toàn bộ** lỗi: 19 lỗi
+  503 được thử lại, `failures = 0`, `fallback_cases = 0`, 100/100 case cho kết luận giống hệt lần
+  `fault=0`. Ở `fault=0.2`, retry che 102 trên 106 lời gọi lỗi trong audit (khoảng 96 %); 4 lời gọi
+  logic lỗi cả 3 lần (xác suất 0,2³ = 0,8 % mỗi lời gọi) và từ đó bắt đầu có fallback (2 case) và
+  hạ cấp. Với 3 lần thử, ngưỡng "có thể không có fallback" là khoảng `fault ≤ 0,05`
+  (kỳ vọng 0,05 lời gọi hỏng mỗi lần chạy).
+- Vì sao `server_calls` lớn hơn `requests` khi có lỗi, và lớn hơn bao nhiêu? `requests` đếm lời
+  gọi logic của agent, `server_calls` đếm mọi lần thử tới server; mỗi retry là một lần thử thêm
+  mà agent không thấy. Vì vậy `server_calls − requests = retries`: 0 ở `fault=0`, 19 (+4,8 %) ở
+  `fault=0.05`, 102 (+25,9 %, 496 so với 394) ở `fault=0.2`. `cache_hits = 0` ở mọi điều kiện vì
+  workflow không gọi lại cùng `(case_id, tool, args)` trong một case.
+- Case nào bị fallback ở `fault=0.2`, và điều đó ảnh hưởng gì tới kết luận của case?
+  `L3A_MOCK_028` và `L3A_MOCK_075` (`get_order` lỗi 503 cả 3 lần). Output fallback là
+  `insufficient_evidence`, confidence 0,2, không trích dẫn ref nào. Với 075 (ở `fault=0` là
+  `duplicate_charge`, hoàn 66,82 BRL), khách mất khoản hoàn tiền đúng. Với 028 (đơn không tồn tại),
+  nhãn vẫn là `insufficient_evidence` nhưng thiếu ref `found=false` làm bằng chứng nên vẫn có thể bị
+  0 điểm evidence. Ngoài ra 2 case **bị hạ cấp** trong `solve_case` (không tính là fallback):
+  `L3A_MOCK_065` (`get_shipment` hỏng) ra `insufficient_evidence` thay vì `unsupported_claim`;
+  `L3A_MOCK_090` (`get_order_items` hỏng) **không** bị ảnh hưởng vì nhánh đơn huỷ chỉ cần order +
+  refund, vẫn ra `refund_pending`. Tổng cộng 3/100 case đổi kết luận ở `fault=0.2`; lần chạy `final`
+  với server không lỗi khôi phục cả 3.
 
 ## 2. Naive so với resilient (`day24 simulate`)
 
@@ -82,7 +116,7 @@ Mỗi case: lời khách nói gì, agent nào gọi tool nào, `evidence_ref` n�
 
 - Lời khách: "I paid for order 17730abfa8d9d28e57620c6e99043790 and never heard back. What
   happened?"
-- order-agent gọi `get_order` (ref <điền ref get_order của lần chạy final>): server trả
+- order-agent gọi `get_order` (`ev_MOCK_D20FL5OcMLjsQncz1dk26GJ08fjjK5Vi`, lần chạy final): server trả
   `data.found = false` kèm warning "entity not found in source system". Đây là **bằng chứng của
   sự vắng mặt**. order-agent handoff `ORDER_NOT_FOUND`; không agent nào khác được giao việc vì
   mọi tool còn lại đều cần một order có thật.
@@ -99,14 +133,14 @@ Mỗi case: lời khách nói gì, agent nào gọi tool nào, `evidence_ref` n�
 
 - Lời khách: "My package for order cb3633965eff0518e61c0d44f06fe48f came way after the promised
   date."
-- order-agent: `get_order` (ref <điền>) cho `order_delivered_customer_date = 2018-08-01 20:16:50`,
-  `order_estimated_delivery_date = 2018-07-24`; `get_order_items` (ref <điền>) cho 1 item, seller
+- order-agent: `get_order` (`ev_MOCK_I8hA_Gho_TgJFyJVXimTSpuHd2LKRgdu`) cho `order_delivered_customer_date = 2018-08-01 20:16:50`,
+  `order_estimated_delivery_date = 2018-07-24`; `get_order_items` (`ev_MOCK_evclhsyTUtrRnVmrN5xFgRSra8Xn4XxF`) cho 1 item, seller
   `beadbee3…`, `shipping_limit_date = 2018-07-18 22:25:06`, `freight_value = 7,79`.
-- shipment-agent: `get_shipment` (ref <điền>) cho `delivered_at = 2018-08-03 00:16:50`,
+- shipment-agent: `get_shipment` (`ev_MOCK_-rJu0bp2vJzS8iwRCW0wlM9elW7RRpHv`) cho `delivered_at = 2018-08-03 00:16:50`,
   `handed_to_carrier_at = 2018-07-31 14:36:00`, carrier `carrier_total_express`. Ngày giao lệch
   với order record (01/08 so với 03/08) → handoff `SOURCE_CONFLICT_DELIVERED_AT`.
-- policy-agent: `get_policy(data_sources)` (ref <điền>): "Carrier tracking (shipment) is
-  authoritative over the order record" → dùng shipment; `get_policy(late_delivery)` (ref <điền>)
+- policy-agent: `get_policy(data_sources)` (`ev_MOCK_0--R3XZkxAXMSGK9dy_ZKHE8xUZQA-tp`): "Carrier tracking (shipment) is
+  authoritative over the order record" → dùng shipment; `get_policy(late_delivery)` (`ev_MOCK_nsJNEyZD1svFrSx1QrrHU9kzkA7V_Qzh`)
   cho định nghĩa trễ, bồi thường bằng toàn bộ phí ship và luật trách nhiệm.
 - Suy luận: ngày giao 03/08 > ngày hẹn 24/07 → trễ 10 ngày lịch (theo order cũng trễ, nên xung đột
   không đổi kết luận trễ/không trễ). Bàn giao 31/07 14:36 sau hạn 18/07 22:25 → lỗi seller.
@@ -151,7 +185,7 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
   validate`, `day24 verify`).
 - Tài liệu: README, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`,
   `contracts/schemas/l3a-output-v2.schema.json`, `contracts/scoring/scoring-policy-v2.json`.
-- Người đã trao đổi: <điền tên hoặc "không có">
+- Người đã trao đổi: không có.
 
 ## 6. Bonus (nếu làm)
 
